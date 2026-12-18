@@ -8,7 +8,7 @@
 
 ## 安装
 
-1. 将 ZIP 解压到 Qoder 的插件目录，确保 `mskit-seedream-5.10.12/.claude-plugin/plugin.json` 存在。
+1. 将 ZIP 解压到 Qoder 的插件目录，确保 `mskit-seedream-5.10.13/.claude-plugin/plugin.json` 存在。
 2. 在 Qoder 中重新加载插件，并确认两个 MCP 服务正常启动。
 3. 保留压缩包内的 node-server/node_modules 目录。Sharp 按本机系统和架构自动加载，无需执行 npm install。macOS 和 Windows 可使用“浏览”选择文件夹，取消后保留当前项目。Linux 可直接输入项目的完整路径。
 
@@ -30,3 +30,7 @@ node scripts/package.mjs
 ```
 
 产物默认写入 `releases/mskit-seedream-<version>-universal.zip`。包含跨平台运行依赖、Konva、独立预览页、两个 MCP 服务和源码。
+
+## 5.10.13 标签页切换回归
+
+打开三个多图层标签页，快速点击 A → B → C 和 A → B → A。等待至少两轮后台刷新，确认高亮、画布和图层列表均对应最后一次点击的标签页。切换失败时应显示错误，并能再次点击重试。

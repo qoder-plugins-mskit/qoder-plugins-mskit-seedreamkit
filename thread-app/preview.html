@@ -853,13 +853,13 @@
     return r;
   }
 
-  async function loadPixels(s) {
+  async function loadPixels(s, isCurrent = () => true) {
     if (!s?.layers || s.pixelsLoaded !== false) return;
     const prior = state && state.sessionHash === s.sessionHash ? state.layers : [];
     const visible = new Set(s.documents?.find(d => d.id === s.activeDocumentId)?.layerIndexes || []);
     const pending = s.layers.filter(l => visible.has(l.index));
     async function worker() {
-      while (pending.length && !disposed) {
+      while (pending.length && !disposed && isCurrent()) {
         const l = pending.shift();
         if (l.svg) {
           l.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(l.svg);
@@ -872,7 +872,7 @@
           const parts = [];
           let offset = 0;
           do {
-            if (disposed) return;
+            if (disposed || !isCurrent()) return;
             const { structuredContent: chunk } = await rpcTool("read_bitmap_chunk", {
               sessionHash: s.sessionHash, index: l.index, stamp: l.stamp, offset
             });
@@ -1061,7 +1061,7 @@
   async function refresh(poll = false) {
     if (layerEditor && !layerEditor.isConnected) layerEditor = null;
     if(folderBusy)return;
-    if (poll && ($("layers").querySelector(".layer-opacity input:active") || opacityWrites || blendBusy || selectionPending || drawing || selection?.closed===false || paint.session?.drawing || groupBusy || $("studio").open || refreshing || layerDrag || vecDrag || transformer?.isTransforming() || vecTransform?.isTransforming() || projects.open || layerEditor)) return;
+    if (poll && (tabSwitch || $("layers").querySelector(".layer-opacity input:active") || opacityWrites || blendBusy || selectionPending || drawing || selection?.closed===false || paint.session?.drawing || groupBusy || $("studio").open || refreshing || layerDrag || vecDrag || transformer?.isTransforming() || vecTransform?.isTransforming() || projects.open || layerEditor)) return;
     const id = ++refreshId;
     refreshing = true;
     try {
@@ -1073,7 +1073,7 @@
           JSON.stringify(s.documents) === JSON.stringify(state.documents) &&
           JSON.stringify(s.archivedDocuments) === JSON.stringify(state.archivedDocuments) && s.layers.length === state.layers.length &&
           s.layers.every((l, i) => l.name === state.layers[i].name && l.stamp === state.layers[i].stamp && l.index === state.layers[i].index)) return;
-      await loadPixels(s);
+      await loadPixels(s, () => id === refreshId);
       if (id === refreshId && !disposed) applyState(s);
     } finally { if (id === refreshId) refreshing = false; }
   }
@@ -3439,10 +3439,43 @@
     } catch (e) { setSendStatus(`保存失败：${e.message}`); }
   }
 
+  let tabSwitch = null;
   async function selectDocument(id) {
-    if (!id || id === activeDocId) return;
-    // 切标签页前先把手上的文字落笔（此时活动标签页还是旧的）
-    if (text.items.length) await bakeTexts({ reason: "switch-doc" });
+    if (!id || disposed) return;
+    // A → B → A 时，服务端可能已经选中 B，必须把最后一次点击也送达。
+    if (tabSwitch && tabSwitch.scope === sessionHash) {
+      tabSwitch.target = id;
+      return tabSwitch.done;
+    }
+    if (id === activeDocId) return;
+    const job = tabSwitch = { scope: sessionHash, target: id };
+    ++refreshId;
+    refreshing = false;
+    job.done = Promise.resolve().then(async () => {
+      const current = () => !disposed && tabSwitch === job && sessionHash === job.scope;
+      try {
+        if (!current()) return;
+        if (text.items.length) await bakeTexts({ reason: "switch-doc" });
+        while (current()) {
+          const target = job.target;
+          try {
+            await switchDocument(target, () => current() && target === job.target);
+          } catch (error) {
+            if (target !== job.target) continue;
+            throw error;
+          }
+          if (target === job.target) break;
+        }
+      } catch (error) {
+        if (current()) setSendStatus("切换标签页失败：" + error.message);
+      } finally {
+        if (tabSwitch === job) tabSwitch = null;
+      }
+    });
+    return job.done;
+  }
+
+  async function switchDocument(id, isCurrent) {
     if (standalone) {
       activeDocId = id;
       selectedIndex = null;
@@ -3453,8 +3486,13 @@
       fitView();
       return;
     }
-    const r = await callTool("select_bitmap_document", { documentId: id });
-    if (r?.structuredContent) applyState(r.structuredContent);
+    const r = await rpcTool("select_bitmap_document", { ...(sessionHash ? { sessionHash } : {}), documentId: id });
+    if (!isCurrent()) return;
+    const s = r?.structuredContent;
+    if (!s?.layers || s.activeDocumentId !== id || s.sessionHash !== sessionHash)
+      throw new Error("未收到目标标签页数据，请重试");
+    await loadPixels(s, isCurrent);
+    if (isCurrent()) applyState(s);
   }
 
   function selectLayer(index) {
@@ -6433,7 +6471,7 @@
     const closeBtn = e.target.closest("[data-close-doc]");
     if (closeBtn) { e.stopPropagation(); closeDocumentTab(closeBtn.dataset.closeDoc).catch(() => {}); return; }
     const btn = e.target.closest("[data-doc-id]");
-    if (btn) selectDocument(btn.dataset.docId).catch(() => {});
+    if (btn) void selectDocument(btn.dataset.docId);
   });
 
   let layerEditor = null;

@@ -2,6 +2,37 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 const source = readFileSync(new URL("./app.js",import.meta.url),"utf8");
+// Delayed pixel reads must not override the last tab click.
+{
+  const calls = [], applied = [], errors = [];
+  let release;
+  const ctx = {
+    sessionHash:"local", activeDocId:"A", refreshId:0, refreshing:true,
+    standalone:false, disposed:false, text:{items:[]},
+    rpcTool:async (_, {documentId:id}) => {
+      calls.push(id);
+      if (id==="bad") throw Error("timeout");
+      return {structuredContent:{activeDocumentId:id, sessionHash:"local", layers:[]}};
+    },
+    loadPixels:s=>s.activeDocumentId==="B" ? new Promise(resolve=>{release=resolve;}) : Promise.resolve(),
+    applyState:s=>{applied.push(s.activeDocumentId);ctx.activeDocId=s.activeDocumentId;},
+    setSendStatus:msg=>errors.push(msg)
+  };
+  runInNewContext(source.slice(source.indexOf("  let tabSwitch ="),source.indexOf("  function selectLayer(index)")),ctx);
+  const first=ctx.selectDocument("B");
+  await new Promise(resolve=>setImmediate(resolve));
+  ctx.selectDocument("C");
+  ctx.selectDocument("A");
+  release();
+  await first;
+  assert.deepEqual(calls,["B","A"]);
+  assert.deepEqual(applied,["A"]);
+  await ctx.selectDocument("bad");
+  assert.match(errors[0],/timeout/);
+  await ctx.selectDocument("C");
+  assert.deepEqual(applied,["A","C"]);
+}
+console.log('Tab switching passed');
 const markup = readFileSync(new URL("./app.html",import.meta.url),"utf8");
 const element = () => ({
   children:[], append(...items){this.children.push(...items);},replaceChildren(){this.children=[];},

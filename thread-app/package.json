@@ -1,6 +1,6 @@
 {
   "name": "mskit-seedream-bitmap-app",
-  "version": "5.10.12",
+  "version": "5.10.13",
   "private": true,
   "type": "module",
   "description": "SeedreamKit 位图工作台（thread 型 MCP App）：界面与依赖全部内联进单文件服务器",
