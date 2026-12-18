@@ -1,6 +1,48 @@
-# 扩展自测报告
+# SeedreamKit v5.10.13 扩展自测报告
 
-## 1. 基本信息
+**结论**　通用安装包已发布，标签页切换专项模拟测试通过。三个工作台 UI 测试脚本仍有失败，尚未在 Qoder Desktop 实机确认切换卡住的问题是否完全解决。
+
+## 1. 发布信息
+
+| 项目 | 结果 |
+| --- | --- |
+| 插件 | SeedreamKit（mskit-seedream，MS&Kit） |
+| 版本与提交 | [v5.10.13](https://github.com/qoder-plugins-mskit/qoder-plugins-mskit-seedreamkit/releases/tag/v5.10.13) · 0e61c3b · 提交日期 2026-12-18 |
+| 安装包 | [mskit-seedream-5.10.13-universal.zip](https://github.com/qoder-plugins-mskit/qoder-plugins-mskit-seedreamkit/releases/download/v5.10.13/mskit-seedream-5.10.13-universal.zip) · 267 个文件 · 65,943,905 字节 |
+| SHA-256 | F11CA3FA9C9C25482873568C092AE4918E0D4A003FF41A9AEDAF72BB30521D3B |
+| 复测环境 | Windows，Node.js v24.15.0，模拟宿主 |
+
+两个 MCP 服务和独立预览页已重新构建。ZIP 内插件清单版本为 5.10.13，工作台脚本包含切换修复。发布时 GitHub 附件与本地文件的 SHA-256 一致。安装包包含 Windows、macOS、Linux（glibc 和 musl）的 x64 和 arm64 版 Sharp 运行库，尚未逐平台实测。
+
+## 2. 标签页切换修复与复测
+
+用户反馈切换图片标签页时偶尔无法跳转，需要刷新或重新进入插件。旧页面的图片分块可能在选择新页面后才加载完成，后台轮询也可能在切换时更新界面。原标签栏忽略了请求错误。现场触发条件仍待确认。
+
+本版在切换期间暂停轮询，合并连续点击，停止继续读取旧页面的图片分块，仅应用最后选中的页面。请求失败时显示原因，允许再次点击重试。
+
+| 检查项 | 结果与证据 |
+| --- | --- |
+| 快速切回原页 | 通过。模拟 B 页图片加载延迟，从 A 依次点击 B、C、A。服务收到 B、A 两次选择，界面仅应用 A。 |
+| 失败后重试 | 通过。模拟超时后收到错误提示，随后成功切到 C。专项断言完成后输出 “Tab switching passed”。 |
+| 项目界面 | thread-app/test-project-ui.mjs 在专项测试之后的调色用例中读取未定义对象的 children 时失败。上一提交也能复现。 |
+| 图层拖动 | thread-app/test-layer-drag.mjs 报错 “transformer is not defined”。 |
+| 图层可见性 | thread-app/test-visibility.mjs 报错 “currentDoc is not defined”。 |
+
+本版未重跑全部 MCP、模拟生图及跨平台导出测试。附录中的 700 条通过记录仅属于 v5.10.12。
+
+## 3. Qoder Desktop 待验收步骤
+
+1. 安装本版并重新加载插件，打开含三个多图层标签页的项目，选用容易区分的图片。
+2. 分别快速点击 A → B → C 和 A → B → A。每次等待至少两轮后台轮询（约 6 秒），核对高亮标签、画布和图层列表是否对应最后一次点击。
+3. 在测试环境中模拟一次切换请求超时，确认错误可见。恢复连接后再次点击目标页，检查能否在不刷新插件的情况下完成切换。
+
+---
+
+# 附录 A　v5.10.12 历史自测记录
+
+以下保留 2026-12-16 的测试环境、旧提交包数据与用例结果。附录中“本次”均指 v5.10.12。
+
+## A.1　基本信息
 
 - **扩展名称**　SeedreamKit（插件标识 `mskit-seedream`，作者 MS&Kit）
 - **扩展类型**　应用型插件，包含两个本地 MCP 服务、Qoder 会话内嵌位图工作台、配置面板和会话启动提示。
@@ -21,7 +63,7 @@
 
 前三项（位图 618 + 生图 34 + 集成 48）合计 700 条通过记录。界面事件测试、导出落盘与跨平台兜底、跨进程目录测试和超时探针未计入该数字。
 
-## 2. 测试环境与前置条件
+## A.2　测试环境与前置条件
 
 **客户端与版本**
 
@@ -52,7 +94,7 @@
 2. 在解压副本的 `node-server` 目录直接运行 `node scripts/smoke-test.mjs` 和 `node scripts/integration-test.mjs`。两项测试都使用包内正式服务入口，未修改脚本。
 3. 另以隔离空目录启动位图服务，并用工作台前端的请求函数模拟宿主不响应。对话框、拖动和键盘操作由脚本模拟，不将其计为真实窗口实测。
 
-## 3. 测试用例记录
+## A.3　测试用例记录
 
 ### 用例1｜核心正向流程（必填）
 
@@ -266,7 +308,7 @@ Cross-platform export fallback and download dir passed
 Host export dispatch (ui/download-file -> server fallback) passed
 ```
 
-## 4. 已知限制与注意事项
+## A.4　已知限制与注意事项
 
 1. **宿主验收**　建议在 Qoder Desktop 重新加载 v5.10.12，确认两个服务均已注册，输入“打开 SeedreamKit 工作台”，用大尺寸多层图片检查右侧面板、跨会话重开及真实鼠标拖动。协议返回成功不能单独证明页面已挂载。
 2. **导出验收**　在 Windows 与 macOS 各选一次「选择保存位置」导出，确认落盘文件非空、可正常打开；若宿主 webview 拦截导致回退，请到本机「下载」目录查找。真实 Qoder 宿主内的系统保存对话框仍建议实机复验。
