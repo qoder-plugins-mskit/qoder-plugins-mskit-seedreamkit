@@ -65,7 +65,8 @@ function parseEnvFile(filePath) {
 
 function versionLabel() {
   try {
-    const manifest = path.resolve(HERE, "../../.claude-plugin/plugin.json");
+    const qoder = path.resolve(HERE, "../../.qoder-plugin/plugin.json");
+    const manifest = fs.existsSync(qoder) ? qoder : path.resolve(HERE, "../../.claude-plugin/plugin.json");
     const {version} = JSON.parse(fs.readFileSync(manifest, "utf8").replace(/^\uFEFF/, ""));
     return /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version) ? " v" + version : "";
   } catch { return ""; }

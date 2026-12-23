@@ -1,12 +1,12 @@
 import {createHash} from "node:crypto";
 import {spawn} from "node:child_process";
 import {createInterface} from "node:readline";
-import {mkdtempSync,readFileSync,writeFileSync,mkdirSync,rmSync,existsSync,renameSync} from "node:fs";
+import {realpathSync,mkdtempSync,readFileSync,writeFileSync,mkdirSync,rmSync,existsSync,renameSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {strict as assert} from "node:assert";
-const home=mkdtempSync(join(tmpdir(),"seedream-folders-"));
-const env={...process.env,HOME:home,USERPROFILE:home,SEEDREAM_BITMAP_MOCK:"1"};
+const home=realpathSync(mkdtempSync(join(tmpdir(),"seedream-folders-")));
+const env={...process.env,SEEDREAM_DATA_ROOT:home,HOME:home,USERPROFILE:home,SEEDREAM_BITMAP_MOCK:"1"};
 const children=[];
 function client(sid){
   const proc=spawn(process.execPath,[process.env.BITMAP_TEST_ENTRY||"server.mjs"],{env:{...env,QODER_SESSION_ID:sid}});
@@ -48,6 +48,8 @@ try{
   assert.equal(found.documents.length,1);
   const first=await create(ui,a);
   assert.equal(first.created,true);
+  await assert.rejects(ui("delete_bitmap_session",{sessionHash:first.sessionHash,stamp:"stale",confirm:true}),/请在会话项目列表/);
+  assert.ok(existsSync(first.projectFile));
   assert.equal((await agent("open_bitmap_workbench")).workingDirectory,a);
   assert.equal(first.documents.length,1);
   assert.equal(first.workingDirectory,a);
@@ -59,6 +61,7 @@ try{
   await ui("manage_bitmap_project",{action:"create",name:"详情页",width:700,height:900});
   await ui("add_layer",{mode:"vector"});
   await ui("add_vector_element",{index:2,element:{type:"ellipse",cx:80,cy:60,rx:20,ry:12,fill:"#0000ff"}});
+  await ui("layer_effects",{index:2,action:"clip"});
   const meta=JSON.parse(readFileSync(first.projectFile,"utf8"));
   assert.equal(meta.documents.length,2);
   assert.equal((await create(ui,b)).documents.length,1);
@@ -70,6 +73,8 @@ try{
   assert.equal(restored.layers[0].opacity,0.44);
   assert.equal(restored.activeDocument.name,"详情页");
   assert.ok(restored.layers[2].svg.includes("ellipse"));
+  assert.equal(restored.layers[2].effects.clipped,true);
+  await other("layer_effects",{index:2,action:"unclip"});
   const generated=await other("generate_bitmap",{tool:"text_to_image",prompt:"test",resultKind:"single"});
   const raw=generated.generation.originals[0];
   assert.ok(raw.startsWith(join(a,"原始图")));

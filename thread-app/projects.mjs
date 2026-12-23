@@ -198,7 +198,18 @@ export function editEffects(hash,args){
   const item=list.find(a=>a.id===args.id);
   const maskOwner=args.id && ["mask","maskScope","paintMask","invertMask","toggleMask","removeMask"].includes(args.action)?item:fx;
   if(!maskOwner) throw Error("调整层不存在");
+  if(fx.clipped && args.below)throw Error("剪切层只支持本层蒙版");
   switch(args.action){
+    case "clip":
+    case "unclip": {
+      if(l.locked)throw Error("请先解锁图层");
+      if(args.action==="unclip"){delete fx.clipped;break;}
+      const below=doc.layerIndexes[doc.layerIndexes.indexOf(l.index)-1];
+      if(below==null || reg.images[below]?.effects?.stackAdjustment)throw Error("剪切蒙版需要下方紧邻内容图层");
+      if(fx.mask?.below)throw Error("请先将跨层蒙版改为仅本层");
+      fx.clipped=true;
+      break;
+    }
     case "maskScope":
       if(args.id||!fx.mask||typeof args.below!=="boolean")throw Error("请选择已有的图层蒙版");
       fx.mask.below=args.below;break;

@@ -347,7 +347,8 @@ function normalizeGrad(v) {
 }
 
 export function updateElement(el, patch) {
-  const fields = PATCH_FIELDS[el.t] || [];
+  const solidRect = el.t==="gradient" && patch?.fill!=null;
+  const fields = PATCH_FIELDS[solidRect?"rect":el.t] || [];
   const given = Object.keys(patch || {}).filter((k) => patch[k] !== undefined && patch[k] !== null);
   if (!given.length) throw new Error("patch 至少要给一个字段");
   const unknown = given.filter((k) => !fields.includes(k));
@@ -355,6 +356,10 @@ export function updateElement(el, patch) {
     throw new Error(`元素 ${el.id}（${el.t}）不支持改 ${unknown.join(", ")}；可改字段：${fields.join(", ")}`);
   }
   const before = structuredCloneish(el);
+  if(solidRect){
+    el.t="rect";
+    for(const k of ["from","to","kind","x1","y1","x2","y2","r"])delete el[k];
+  }
   for (const key of given) {
     const v = patch[key];
     if (key === "fill" || key === "stroke" || key === "from" || key === "to") {

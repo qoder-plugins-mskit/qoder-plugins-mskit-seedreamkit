@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * 生成可直接放入 Qoder 测试的插件 ZIP（不依赖 zip / 7z）。
- * 用法：node scripts/package.mjs [--output <zip路径>]
+ * 用法：node scripts/package.mjs [--market] [--output <zip路径>]
+ * --market 只打包运行文件，Qoder 清单直接位于 ZIP 根目录。
  * 默认输出：releases/mskit-seedream-<version>-universal.zip
  */
 import { prepareRuntime, targets } from "./runtime.mjs";
@@ -12,6 +13,7 @@ import { deflateRawSync } from "node:zlib";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
+const market = args.includes("--market");
 const outputIndex = args.indexOf("--output");
 if (outputIndex >= 0 && !args[outputIndex + 1]) {
   console.error("--output 后需要 ZIP 路径");
@@ -28,10 +30,15 @@ if (!plugin.hooks) {
   process.exit(1);
 }
 const folder = `mskit-seedream-${plugin.version}`;
-const output = resolve(root, outputIndex >= 0 ? args[outputIndex + 1] : `releases/${folder}-universal.zip`);
+const defaultPath = market ? `release/${folder}-qoder-market.zip` : `releases/${folder}-universal.zip`;
+const output = resolve(root, outputIndex >= 0 ? args[outputIndex + 1] : defaultPath);
 
-// 只收集插件运行、开发与重新构建所需的目录。
-const includedRoots = [
+const manifest = join(root, ".claude-plugin", "plugin.json");
+const services = ["scripts/mskit-mcp-seedream.js", "scripts/mskit-seedream-bitmap.js"];
+const includedRoots = market ? [
+  ".claude-plugin/plugin.json", ".mcp.json", "LICENSE", "README.md", "assets/icon.jpg",
+  "hooks", "skills", "scripts/package.json", ...services,
+] : [
   ".claude-plugin", ".mcp.json", ".gitignore", "LICENSE", "README.md", "QODER-TEST.md",
   "assets", "hooks", "node-server", "scripts", "skills", "thread-app",
 ];
@@ -66,7 +73,12 @@ const files = includedRoots.flatMap((name) => {
   }
 }).sort();
 
-for (const required of ["scripts/mskit-mcp-seedream.js", "scripts/mskit-seedream-bitmap.js", "thread-app/vendor/konva.min.js", "thread-app/preview.html", ".mcp.json", ".claude-plugin/plugin.json"]) {
+const requiredFiles = market ? [
+  ...includedRoots.filter(p => p !== "hooks" && p !== "skills"),
+  "hooks/hooks.json", "hooks/scripts/session_start.mjs", "hooks/references/config_prompt.md",
+  "skills/mskit-seedream-image-generation/SKILL.md", "skills/mskit-seedream-bitmap-workbench/SKILL.md",
+] : [...services, "thread-app/vendor/konva.min.js", "thread-app/preview.html", ".mcp.json", ".claude-plugin/plugin.json"];
+for (const required of requiredFiles) {
   if (!files.includes(join(root, required))) {
     console.error(`缺少构建产物 ${required}，请先在 node-server 和 thread-app 中分别执行 npm run build。`);
     process.exit(1);
@@ -76,13 +88,18 @@ for (const required of ["scripts/mskit-mcp-seedream.js", "scripts/mskit-seedream
 // All platforms share the JS code. Keep each native module under its own npm package name.
 const modules = join(root, "node-server", "node_modules");
 for (const dep of ["sharp", "semver", "detect-libc", "@img/colour", "dotenv"]) {
-  files.push(...walk(join(modules, dep), [], true));
+  const dir = join(modules, dep);
+  files.push(...walk(dir, [], true).filter(file => !market || dep !== "sharp" ||
+    !["src", "install"].includes(relative(dir, file).split(sep)[0])));
 }
 const runtime = await prepareRuntime(root);
 const paths = new Map();
+if (market) paths.set(manifest, ".qoder-plugin/plugin.json");
 for (const dep of runtime.names) {
   const nativeFiles = walk(join(runtime.dest, dep), [], true);
-  if (!nativeFiles.some(f => /\.(node|dll|dylib|so(\.\d+)*)$/.test(f))) throw Error("缺少运行库 " + dep);
+  const library = dep.includes("libvips") ? /\.(dylib|so(\.\d+)*)$/ : /\.node$/;
+  if (!nativeFiles.some(f => library.test(f))) throw Error("缺少运行库 " + dep);
+  if (dep.includes("win32") && !nativeFiles.some(f => f.endsWith(".dll"))) throw Error("缺少 Windows libvips " + dep);
   for (const file of nativeFiles) {
     paths.set(file, join("node-server", "node_modules", relative(runtime.dest, file)));
     files.push(file);
@@ -127,12 +144,15 @@ const centrals = [];
 let offset = 0;
 let totalSize = 0;
 for (const file of files) {
-  const data = readFileSync(file);
+  const data = market && file === manifest
+    ? Buffer.from(JSON.stringify({...plugin, displayName:"SeedreamKit"}, null, 2) + "\n")
+    : readFileSync(file);
   const compressed = deflateRawSync(data, { level: 9 });
   const crc = crc32(data);
   const stat = statSync(file);
   const date = dosDateTime(stat.mtime);
-  const name = Buffer.from(`${folder}/${(paths.get(file) ?? relative(root, file)).split(sep).join("/")}`, "utf8");
+  const relativeName = (paths.get(file) ?? relative(root, file)).split(sep).join("/");
+  const name = Buffer.from(market ? relativeName : `${folder}/${relativeName}`, "utf8");
   const local = Buffer.concat([header({ name, crc, size: data.length, compressedSize: compressed.length, offset, date }), name, compressed]);
   locals.push(local);
 
@@ -168,8 +188,10 @@ end.writeUInt32LE(centralBuffer.length, 12);
 end.writeUInt32LE(offset, 16);
 end.writeUInt16LE(0, 20);
 
+if (market && offset + centralBuffer.length + end.length > 100_000_000) throw Error("市场包超过 100 MB");
 mkdirSync(dirname(output), { recursive: true });
 writeFileSync(output, Buffer.concat([...locals, centralBuffer, end]));
 console.log(`已生成：${output}`);
 console.log(`文件数：${files.length}；压缩包：${(statSync(output).size / 1024).toFixed(1)} KB；源文件：${(totalSize / 1024).toFixed(1)} KB`);
-console.log("含跨平台 Sharp 运行库、完整源码、Konva、独立预览页与两个 MCP 服务。");
+console.log(market ? "Qoder 市场包，含两个 MCP 服务、技能、钩子和跨平台原生 Sharp 运行库。" :
+  "含跨平台 Sharp 运行库、完整源码、Konva、独立预览页与两个 MCP 服务。");

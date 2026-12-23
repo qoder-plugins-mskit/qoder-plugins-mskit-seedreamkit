@@ -108,6 +108,32 @@ export function resolveSessionHash(explicit) {
   return null;
 }
 
+function sessionStamp(stat) {
+  return [stat.dev,stat.ino,stat.birthtimeMs,stat.mtimeMs].join(":");
+}
+
+// Only remove the exact directory shown in the workbench. Never follow a folder binding.
+export function deleteSession(hash, stamp) {
+  if (workspace() || typeof hash !== "string" || !HASH_RE.test(hash))
+    throw Error("只能删除会话列表中的项目");
+  const root = path.join(dataRoot(), DATA_DIR, ROOT_DIR);
+  const dir = path.join(root, hash);
+  for (const p of [path.dirname(root),root,dir]) {
+    const stat = fs.lstatSync(p);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw Error("不能删除链接或非会话目录");
+    if (p === dir && sessionStamp(stat) !== stamp) throw Error("会话目录已变化，请刷新列表后重新确认");
+  }
+  fs.rmSync(dir, { recursive:true });
+  resetFolderState(hash);
+  for (const file of ["current-session.json","workbench-session.json"]) {
+    const pointer=path.join(root,file);
+    try {
+      if (fs.lstatSync(pointer).isFile() && JSON.parse(fs.readFileSync(pointer,"utf8")).sessionHash === hash)
+        fs.unlinkSync(pointer);
+    } catch { /* 指针可能不存在或已失效 */ }
+  }
+}
+
 export function listSessions() {
   if(workspace())return {sessions:[],current:workspace().id};
   const root = seedreamRoot();
@@ -123,7 +149,9 @@ export function listSessions() {
           const reg = JSON.parse(fs.readFileSync(path.join(dir, REGISTRY), "utf8"));
           count = Array.isArray(reg.images) ? reg.images.length : 0;
         } catch { /* 无注册表 */ }
-        return { hash: d.name, imageCount: count, mtime: fs.statSync(dir).mtimeMs, current: d.name === current };
+        const stat=fs.lstatSync(dir);
+        return { hash: d.name, imageCount: count, mtime: stat.mtimeMs, current: d.name === current,
+          directory:dir, stamp:sessionStamp(stat) };
       })
       .sort((a, b) => b.mtime - a.mtime);
   } catch { /* 根目录不存在 */ }
@@ -1331,6 +1359,11 @@ export async function applyAdjustmentsToBuffer(sharp, buf, adj) {
  * 把图层渲染成「画布坐标系下的一张图」：先按 scaleX/scaleY 缩放、再烘焙影调、最后绕中心旋转。
  * 返回 buffer 与其在画布中的 left/top，供合成、裁剪、等比缩放共用。
  */
+function clearBakedEffects(img){
+  if(img.effects?.stackAdjustment)return;
+  if(img.effects?.clipped)img.effects={clipped:true};
+  else delete img.effects;
+}
 function remapStackMask(img,sx,sy,dx,dy){
   const mask=img.effects.mask;
   if(!mask)return;
@@ -1460,7 +1493,7 @@ export async function cropCanvasLayers(explicit, documentId, rect) {
     if (!v.canvasSizes || typeof v.canvasSizes !== "object") v.canvasSizes = {};
     v.canvasSizes[doc.id] = { width, height };
     // 变换与影调已烘焙进像素，清空避免二次应用；混合模式仍用于图层间叠加。
-    for (const i of doc.layerIndexes) { if(!reg.images[i].effects?.stackAdjustment)delete reg.images[i].effects; delete v.offsets[i]; delete v.transforms[i]; delete v.adjustments[i]; }
+    for (const i of doc.layerIndexes) { clearBakedEffects(reg.images[i]); delete v.offsets[i]; delete v.transforms[i]; delete v.adjustments[i]; }
   });
   writeRegistry(hash, reg);
   return { hash, width, height, cropped: layers.length, bakedEffects: true };
@@ -1512,7 +1545,7 @@ export async function resizeCanvas(explicit, documentId, { width, height, syncLa
     if (shouldScale) {
       v.offsets = { ...(v.offsets || {}), ...nextOffsets };
       // 变换与影调已烘焙进像素，清空避免二次应用。
-      for (const i of doc.layerIndexes) { if(!reg.images[i].effects?.stackAdjustment)delete reg.images[i].effects; delete v.transforms[i]; delete v.adjustments[i]; }
+      for (const i of doc.layerIndexes) { clearBakedEffects(reg.images[i]); delete v.transforms[i]; delete v.adjustments[i]; }
     }
   });
   if (shouldScale) writeRegistry(hash, reg);
@@ -2369,8 +2402,15 @@ async function toneComposite(sharp,buf,values,mask,opacity,width,height) {
 }
 
 async function compositeVisibleLayers(dir, snap, doc) {
-  const visible = doc.layerIndexes.map(i=>snap.layers.find(l=>l.index===i)).filter(l=>l && l.visible!==false);
-  if (!visible.length) return null;
+  // Group before filtering visibility: a hidden base must hide its clipped siblings.
+  const groups=[];
+  for(const i of doc.layerIndexes){
+    const l=snap.layers.find(l=>l.index===i);
+    if(!l)continue;
+    const prior=groups.at(-1);
+    if(l.effects?.clipped && prior && !prior.base.effects?.stackAdjustment)prior.clips.push(l);
+    else groups.push({base:l,clips:[]});
+  }
   const sharp = sharpLib();
   const W = doc.width || 512, H = doc.height || 512;
   const composites = [];
@@ -2380,7 +2420,8 @@ async function compositeVisibleLayers(dir, snap, doc) {
     catch{return sharp(blank).composite(composites.map(({blend,...piece})=>blend==="dest-out"?{...piece,blend}:piece)).png().toBuffer();}
   }
   let mergedFrom=0;
-  for (const l of visible) {
+  for (const {base:l,clips} of groups) {
+    if(l.visible===false)continue;
     try {
       if(l.effects?.stackAdjustment){
         if(!composites.length || l.opacity===0)continue;
@@ -2400,6 +2441,25 @@ async function compositeVisibleLayers(dir, snap, doc) {
         const cut=await renderLayerBuffer(sharp,dir,l,true);
         const erased=await clipToCanvas(sharp,opacity<1?await scaleAlpha(sharp,cut.buffer,opacity):cut.buffer,cut.left,cut.top,W,H);
         if(erased)composites.push({...erased,blend:"dest-out"});
+      }
+      const overlays=[];
+      for(const clip of clips){
+        if(clip.visible===false)continue;
+        const upper=await renderLayerBuffer(sharp,dir,clip);
+        if(!upper)throw Error("无法读取剪切层 "+clip.name);
+        const pixels=clip.opacity<1?await scaleAlpha(sharp,upper.buffer,clip.opacity):upper.buffer;
+        const piece=await clipToCanvas(sharp,pixels,upper.left,upper.top,W,H);
+        if(piece)overlays.push({...piece,blend:clip.blend && clip.blend!=="normal" ? (SHARP_BLEND[clip.blend]||clip.blend) : "over"});
+      }
+      if(overlays.length){
+        // Blend against the base RGB in isolation, then restore its exact alpha once.
+        const blank={create:{width:W,height:H,channels:4,background:"#00000000"}};
+        const base=await sharp(blank).composite([placed]).png().toBuffer();
+        const opaque=await sharp(base).removeAlpha().png().toBuffer();
+        const painted=await sharp(opaque).composite(overlays).png().toBuffer();
+        placed.input=await sharp(painted).ensureAlpha().composite([{input:base,blend:"dest-in"}]).png().toBuffer();
+        placed.left=placed.top=0;
+        mergedFrom+=overlays.length;
       }
       mergedFrom++;
       const blend = l.blend && l.blend !== "normal" ? (SHARP_BLEND[l.blend] || l.blend) : "over";
@@ -2676,6 +2736,10 @@ export async function importPortableProject(sessionHash,file) {
     const effects={adjustments:[]};
     if(l.effects?.mask){
       effects.mask=importMask(l.effects.mask);
+    }
+    if(l.effects?.clipped===true){
+      if(l.effects.stackAdjustment||effects.mask?.below)throw Error("剪切蒙版与跨层蒙版或调整图层冲突");
+      effects.clipped=true;
     }
     if(l.effects?.stackAdjustment){
       effects.stackAdjustment=singleTone(l.effects.stackAdjustment);

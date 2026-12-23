@@ -2,7 +2,8 @@
 // The installed development dependencies stay untouched.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync } from "node:fs";
+import { mkdirSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export const targets = ["darwin-arm64", "darwin-x64", "win32-x64", "win32-arm64",
@@ -10,9 +11,9 @@ export const targets = ["darwin-arm64", "darwin-x64", "win32-x64", "win32-arm64"
 
 export async function prepareRuntime(root) {
   const lock = JSON.parse(readFileSync(join(root, "node-server", "package-lock.json"), "utf8"));
-  const cache = join(root, "releases", "runtime-cache");
-  mkdirSync(cache, { recursive: true });
-  const dest = mkdtempSync(join(cache, "runtime-"));
+  const dest = mkdtempSync(join(tmpdir(), "mskit-seedream-runtime-"));
+  // The packaging CLI needs these files until the ZIP is written, including on Windows.
+  process.once("exit", () => rmSync(dest, { recursive: true, force: true }));
   const names = targets.flatMap(t => t.startsWith("win32-")
     ? ["@img/sharp-" + t] : ["@img/sharp-" + t, "@img/sharp-libvips-" + t]);
   const queue = [...names];
@@ -22,16 +23,11 @@ export async function prepareRuntime(root) {
       const entry = lock.packages["node_modules/" + name];
       if (!entry || new URL(entry.resolved).origin !== "https://registry.npmjs.org" ||
           !entry.integrity?.startsWith("sha512-")) throw Error("无效的依赖锁定记录 " + name);
-      const archive = join(cache, name.slice(5) + "-" + entry.version + ".tgz");
-      const valid = data => "sha512-" + createHash("sha512").update(data).digest("base64") === entry.integrity;
-      let data = existsSync(archive) ? readFileSync(archive) : null;
-      if (!data || !valid(data)) {
-        const response = await fetch(entry.resolved, { signal: AbortSignal.timeout(90000) });
-        if (!response.ok) throw Error(name + " 下载失败 " + response.status);
-        data = Buffer.from(await response.arrayBuffer());
-        if (!valid(data)) throw Error(name + " SHA-512 不匹配");
-        writeFileSync(archive, data);
-      }
+      const response = await fetch(entry.resolved, { signal: AbortSignal.timeout(90000) });
+      if (!response.ok) throw Error(name + " 下载失败 " + response.status);
+      const data = Buffer.from(await response.arrayBuffer());
+      if ("sha512-" + createHash("sha512").update(data).digest("base64") !== entry.integrity)
+        throw Error(name + " SHA-512 不匹配");
       const dir = join(dest, name);
       mkdirSync(dir, { recursive: true });
       execFileSync("tar", ["-xzf", "-", "--strip-components=1", "-C", dir], { input: data, windowsHide: true });

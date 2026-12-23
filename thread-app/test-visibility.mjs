@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
 import assert from "node:assert/strict";
 const js = readFileSync(new URL("./app.js",import.meta.url),"utf8");
-const ctx={flatten:false,selectedIndex:0};
+const ctx={flatten:false,selectedIndex:0,currentDoc:()=>({layerIndexes:[0,4]}),findLayer:()=>({})};
 runInNewContext(js.slice(js.indexOf("  function layerShown("),js.indexOf("  let renderEpoch")),ctx);
 const bottom={index:0,visible:true},top={index:4,visible:true};
 assert.ok(ctx.layerShown(bottom)&&ctx.layerShown(top));

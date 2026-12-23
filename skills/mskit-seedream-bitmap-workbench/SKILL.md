@@ -58,7 +58,7 @@ description: SeedreamKit 位图工作台（Qoder thread 侧栏 MCP App）的操�
 ## 写盘边界（最容易出错的地方）
 
 项目库与工作会话分开。使用 project_versions 的 list、open（key）、history、snapshot（label）、restore（versionId）操作当前项目。切换版本前核实目标。跨操作撤销包括压平、像素、SVG、结构和图层效果，视图平移和缩放不入栈。SVG 草稿有本地版本备份，Ctrl+S 写出 SVG。
-用 layer_effects 添加图层局部坐标蒙版和调整层或转换智能对象。保护状态下使用替换内容，保留原件。未经要求不要解除保护。
+剪切蒙版用 `layer_effects` 的 `clip` 和 `unclip`，按下方基底的透明度裁切显示。用 layer_effects 添加图层局部坐标蒙版和调整层或转换智能对象。保护状态下使用替换内容，保留原件。未经要求不要解除保护。
 
 **会改写图片文件的操作**：
 
@@ -77,7 +77,7 @@ description: SeedreamKit 位图工作台（Qoder thread 侧栏 MCP App）的操�
 | `list_vector_elements` | 只读：列出元素与 `elementId`，不改内容 |
 | `add_vector_element` / `update_vector_element` / `move_vector_element` / `delete_vector_element` | 元素级编辑（只动一个图形），同样只写内存草稿，`Ctrl+S` 才落盘；`undo_layer_paint` 可回退 |
 | `save_bitmap_documents` | 把内存草稿写成 `.svg`（写盘前用 librsvg 校验），清掉 `*` |
-| `rasterize_layer` | `.svg` → `.png` 栅格化（原 `.svg` 保留），之后才能填充 / 裁剪 / 布尔运算 |
+| `rasterize_layer` | `.svg` → `.png` 栅格化（原 `.svg` 保留），之后才能按像素容差填充 / 裁剪 / 布尔运算 |
 | `undo_layer_paint` | 把最近一次落笔换回上一版（位图回 PNG 字节、矢量回 SVG 文本；内存栈，深 24，进程重启清空） |
 
 **只改视图状态、可 undo**：`set_layer_transform` / `set_layer_offset` / `set_layer_blend` / `set_layer_adjustments` / `reset_layer_effects` / `set_layer_visibility` / `set_layer_properties` / `move_layer` / `set_bitmap_view` / `set_bitmap_selection`。
@@ -86,7 +86,7 @@ description: SeedreamKit 位图工作台（Qoder thread 侧栏 MCP App）的操�
 
 - `close_bitmap_document` 与 `delete_layer` 都只把条目**归档**（PNG 默认保留、前者可 `restore:true` 恢复），标签页用恢复功能，删除图层可撤销。
 - `write_layer_pixels` / `write_layer_svg` 都是「能回退的落笔」：`undo_layer_paint` 拿的是进程内上一版字节 / SVG 文本，所以只回退落笔，且服务重启后失效。
-- **矢量层不接受 `write_layer_pixels`**（反之亦然），报错会直接告诉你该用哪个；填充、裁剪、`syncLayers` 这类纯像素操作遇到矢量层会拒绝，先 `rasterize_layer`。
+- **矢量层不接受 `write_layer_pixels`**（反之亦然），报错会直接告诉你该用哪个；像素容差填充、裁剪、`syncLayers` 这类纯像素操作遇到矢量层会拒绝，先 `rasterize_layer`。
 - 把矢量层当参考图交给模型时不用手动转换：`get_bitmap_image` 会先栅格化成 PNG（`mime: image/png`，`sourceFileName` 里保留原始 `.svg`）。模型回来的结果永远是位图。
 - 图层结构的三条不变量：新增一律**追加到 `images.json` 末尾**（`index` 是数组下标，插队会让其他图层的变换/影调全部错位）；删除只归档不重排；标签页只剩一层时 `delete_layer` 会拒绝，整页移除用 `close_bitmap_document`。
 
@@ -105,7 +105,7 @@ description: SeedreamKit 位图工作台（Qoder thread 侧栏 MCP App）的操�
 4. **调色不改像素** — `set_layer_adjustments` / `set_layer_blend` / `set_layer_transform`，全程可 `undo_bitmap_edit`。
 5. **裁切 / 改尺寸** — `crop_canvas` 或 `resize_canvas`，注意烘焙与写盘。
 6. **在图层上手绘 / 画形状 / 加字** — 界面上的画笔·图形·填充·渐变·文字在本地 canvas 合成后调 `write_layer_pixels` 落盘。这些像素可通过项目历史恢复，且同图层内支持布尔运算（合并 / 减去 / 交叉 / 异或）。文字是界面工具（`T`）：要让用户自己排版，就把「先 `add_layer` 单开一层、`T` 点画布输入、面板调字体与描边、`Ctrl+Enter` 落笔」讲清楚；不要试图用 `generate_bitmap` 去「生成字」，模型画出来的文字常常是糊的。
-7. **矢量标注 / 加字并保存** — `add_layer`（默认 SVG）→ 界面里画框 / 加字 → `save_bitmap_documents` 落成 `.svg`；需要填充或裁剪时再 `rasterize_layer`。判断「存了没有」看标签页的 `*` 与图层上的 `draft`。
+7. **矢量标注 / 加字并保存** — `add_layer`（默认 SVG）→ 界面里画框 / 加字 → `save_bitmap_documents` 落成 `.svg`；需要按像素容差填充或裁剪时再 `rasterize_layer`。判断「存了没有」看标签页的 `*` 与图层上的 `draft`。
 8. **改矢量图层里的某一个图形** — `list_vector_elements{index}` 拿 `elementId` 与 bbox → `update_vector_element`（颜色/几何）/ `move_vector_element`（dx,dy）/ `delete_vector_element`；只改这一个元素，同层其他图形不动，别用 `write_layer_svg` 整层重写。界面上按 `A` 切到对象选择箭头，点图形即可指定目标，提示词里会自动带 `elementId`。
 9. **外部素材换一层** — 用户给了图，不需要生成，直接 `replace_layer_image{index, sourcePath}`。
 
@@ -128,7 +128,7 @@ description: SeedreamKit 位图工作台（Qoder thread 侧栏 MCP App）的操�
 | 改完画布上没变化 | 工作台靠 revision 刷新；写完调一次 `get_bitmap_state` 或 `wait_for_change` 确认 |
 | 保存后标签页还有 `*` | 只存了别的标签页（默认存整个会话，传 `documentId` 只存一页）；或该层又改了内容产生新草稿 |
 | 重启后新建的图层不见了 | 它是内存草稿（`draft: true`），没按 `Ctrl+S` 就没落盘——这是预期行为，先保存再用 |
-| 矢量层点填充没反应 | 填充是纯像素操作：先 `rasterize_layer` 把该层转成 PNG |
+| 矢量层点填充没反应 | 按 K 点击闭合图形或空白处，也可用 `update_vector_element` 设置 fill。容差填充才需先转位图 |
 
 完整错误表见 [references/troubleshooting.md](references/troubleshooting.md)。
 

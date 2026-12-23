@@ -2,11 +2,14 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 const source = readFileSync(new URL("./app.js",import.meta.url),"utf8");
+const pixelLoader=source.slice(source.indexOf("  function createPixelCache("),source.indexOf("  async function callTool("));
 // Delayed pixel reads must not override the last tab click.
 {
   const calls = [], applied = [], errors = [];
-  let release;
+  let release,loaded;
+  const started=new Promise(resolve=>{loaded=resolve;});
   const ctx = {
+    setTimeout,$:()=>({querySelectorAll:()=>[]}),
     sessionHash:"local", activeDocId:"A", refreshId:0, refreshing:true,
     standalone:false, disposed:false, text:{items:[]},
     rpcTool:async (_, {documentId:id}) => {
@@ -14,13 +17,19 @@ const source = readFileSync(new URL("./app.js",import.meta.url),"utf8");
       if (id==="bad") throw Error("timeout");
       return {structuredContent:{activeDocumentId:id, sessionHash:"local", layers:[]}};
     },
-    loadPixels:s=>s.activeDocumentId==="B" ? new Promise(resolve=>{release=resolve;}) : Promise.resolve(),
+    loadPixels:s=>s.activeDocumentId==="B" ? new Promise(resolve=>{release=resolve;loaded();}) : Promise.resolve(),
     applyState:s=>{applied.push(s.activeDocumentId);ctx.activeDocId=s.activeDocumentId;},
     setSendStatus:msg=>errors.push(msg)
   };
   runInNewContext(source.slice(source.indexOf("  let tabSwitch ="),source.indexOf("  function selectLayer(index)")),ctx);
+  const roundTrip=ctx.selectDocument("B");
+  ctx.selectDocument("A");
+  await roundTrip;
+  assert.deepEqual(calls,[]);
   const first=ctx.selectDocument("B");
-  await new Promise(resolve=>setImmediate(resolve));
+  await Promise.resolve();
+  assert.deepEqual(calls,["B"],"a single click after settling must start without a timer");
+  await started;
   ctx.selectDocument("C");
   ctx.selectDocument("A");
   release();
@@ -31,8 +40,118 @@ const source = readFileSync(new URL("./app.js",import.meta.url),"utf8");
   assert.match(errors[0],/timeout/);
   await ctx.selectDocument("C");
   assert.deepEqual(applied,["A","C"]);
+  calls.length=0;
+  const burst=Array.from({length:100},(_,i)=>ctx.selectDocument(i%2?"A":"B"));
+  await Promise.all(burst);
+  assert.deepEqual(calls,["A"]);
+  let rendered,finishRender;
+  const rendering=new Promise(resolve=>{rendered=resolve;});
+  ctx.applyState=async s=>{
+    ctx.activeDocId=s.activeDocumentId;
+    if(s.activeDocumentId==="C")await new Promise(resolve=>{finishRender=resolve;rendered();});
+  };
+  const switching=ctx.selectDocument("C");
+  await rendering;
+  ctx.selectDocument("A");
+  await new Promise(resolve=>setTimeout(resolve,160));
+  assert.deepEqual(calls,["A","C"]);
+  finishRender();
+  await switching;
+  assert.deepEqual(calls,["A","C","A"]);
 }
 console.log('Tab switching passed');
+// The host serializes RPCs. Never enqueue more chunks for a superseded document.
+{
+  let active=true;
+  const calls=[];
+  const ctx={state:null,disposed:false,rpcTool:async(_,args)=>{
+    calls.push(args.index);active=false;
+    return {structuredContent:{data:"YWJj",next:24576}};
+  }};
+  runInNewContext(pixelLoader,ctx);
+  const s={pixelsLoaded:false,activeDocumentId:"A",documents:[{id:"A",layerIndexes:[0,1,2,3]}],
+    layers:[0,1,2,3].map(index=>({index,stamp:"stamp"}))};
+  await ctx.loadPixels(s,()=>active);
+  assert.deepEqual(calls,[0]);
+  assert.equal(s.pixelsLoaded,false);
+  assert.ok(s.layers.every(l=>!l.src));
+}
+console.log("Stale pixel chunk cancellation passed");
+{
+  let reads=0;
+  const ctx={state:null,disposed:false,rpcTool:async()=>{
+    reads++;
+    return {structuredContent:{data:"YWJj",next:null}};
+  }};
+  runInNewContext(pixelLoader,ctx);
+  async function visit(index,stamp="v1",sessionHash="one",fileName=index+".png"){
+    const s={sessionHash,activeDocumentId:"doc",pixelsLoaded:false,
+      documents:[{id:"doc",layerIndexes:[index]}],layers:[{index,stamp,fileName,mime:"image/png"}]};
+    await ctx.loadPixels(s);
+    assert.equal(s.layers[0].src,"data:image/png;base64,YWJj");
+    ctx.state=s;
+  }
+  await visit(0);
+  ctx.state.layers[0].src="local draft";
+  await visit(1);
+  await visit(0);
+  assert.equal(reads,2,"returning to an unchanged layer reuses the file, never an unsaved draft");
+  await visit(0,"v2");
+  await visit(0,"v2","one","renamed.png");
+  await visit(0,"v2","two","renamed.png");
+  await visit(0,"v2","one","renamed.png");
+  assert.equal(reads,6,"file changes and switching sessions invalidate cached pixels");
+  const cache=ctx.createPixelCache("one",6);
+  const layers=[0,1,2].map(index=>({index,src:"abc",stamp:"v1",fileName:index+".png"}));
+  cache.put(layers[0]);cache.put(layers[1]);
+  assert.equal(cache.get(layers[0]),"abc");
+  cache.put(layers[2]);
+  assert.equal(cache.get(layers[1]),undefined);
+  cache.put({...layers[1],src:"oversize"});
+  assert.equal(cache.get(layers[1]),undefined);
+  assert.equal(cache.get(layers[0]),"abc");
+  assert.equal(cache.get(layers[2]),"abc");
+}
+console.log("Tab pixel cache, version checks, session isolation and eviction passed");
+// Keep the active selection tool when re-clicked on a fresh tab, with one region per tab.
+{
+  const documents=[{id:"A",layerIndexes:[0]},{id:"B",layerIndexes:[1]}];
+  const ctx={
+    state:{documents},activeDocId:"A",selectedIndex:0,standalone:true,disposed:false,
+    selection:{kind:"rect",points:[[5,8],[25,38]],bbox:{x:5,y:8,width:20,height:30},closed:true},
+    tool:"rect",drawing:false,refreshId:0,refreshing:false,paint:{},maskDrawing:null,maskTarget:null,
+    currentDoc:()=>documents.find(d=>d.id===ctx.activeDocId),
+    selectionLayer:()=>({index:ctx.currentDoc().layerIndexes[0],format:"png"}),
+    selectLayer:i=>ctx.selectedIndex=i,findLayer:()=>ctx.selectionLayer(),layerShown:()=>true,
+    drawSelection(){},setSendStatus(){},fitView(){},syncPixelSelection(){},
+    applyState(s){
+      ctx.state=s;ctx.activeDocId=s.activeDocumentId;ctx.selectedIndex=s.selected;
+      ctx.selection=null;
+    }
+  };
+  for(const [start,end] of [
+    ["  function setTool(next,","  // ---- 撤销/重做"],
+    ["  const previewSelections=","  function selectLayer(index)"],
+    ["  function onSelectionDown(","  function clearSelection()"],
+    ["  function downsample(","  function describeRegion("]
+  ])runInNewContext(source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start))),ctx);
+  await ctx.switchDocument("B");
+  assert.equal(ctx.state.selection,null);
+  for(const tool of ["poly","free","pick","rect"]){
+    ctx.tool=tool;
+    ctx.setTool(tool);
+    assert.equal(ctx.tool,tool);
+  }
+  ctx.onSelectionDown({evt:{}},{x:10,y:15},[10,15]);
+  ctx.selection.points[1]=[60,80];ctx.drawing=false;
+  ctx.finishSelection();
+  assert.equal(ctx.selection.layerIndex,1);
+  assert.equal(ctx.regionForMessage().width,50);
+  await ctx.switchDocument("A");
+  assert.equal(ctx.state.selection.region.width,20);
+  assert.equal(ctx.selectedIndex,0);
+}
+console.log("Independent tab selections and repeated tool activation passed");
 const markup = readFileSync(new URL("./app.html",import.meta.url),"utf8");
 const element = () => ({
   children:[], append(...items){this.children.push(...items);},replaceChildren(){this.children=[];},
@@ -139,6 +258,7 @@ console.log("Project manager actions passed");
     $,document:{createElement:element},text:{items:[]},paint:{session:null},maskTarget:null,selectedIndex:0,
     currentDoc:()=>({name:"示例",layerIndexes:[0]}),findLayer:()=>l,
     selection:{kind:"rect",points:[[1,2],[5,7]]},layerNodes:new Map([[0,{getTransform:()=>({copy:()=>({invert:()=>({point:p=>p})})})}]]),
+    ADJ_LABELS:{brightness:"亮度",contrast:"对比度",saturation:"饱和度",hue:"色相"},
     downsample:p=>p,adjustmentLabels:()=>[],setSendStatus(){},applyState(){},teardownPaint(){},
     clamp01:v=>Math.min(1,Math.max(0,v)),evalCurve:(pts,x)=>{if(x<=pts[0][0])return pts[0][1];for(let i=1;i<pts.length;i++){const[x0,y0]=pts[i-1],[x1,y1]=pts[i];if(x<=x1)return x1===x0?y1:y0+((y1-y0)*(x-x0))/(x1-x0);}return pts[pts.length-1][1];},
     callTool:async(name,args)=>{
@@ -189,7 +309,7 @@ console.log("Project manager actions passed");
   curveCanvas._events.pointerdown({clientX:144,clientY:84,pointerId:1,preventDefault(){}});
   curveCanvas._events.pointermove({clientX:144,clientY:42,pointerId:1});
   curveCanvas._events.pointerup({clientX:144,clientY:42,pointerId:1});
-  await press("添加调整层");
+  await press("添加本层调整");
   assert.equal(actions.at(-1).action,"adjust");
   assert.equal(actions.at(-1).values.levels.black,0.1);
   assert.equal(actions.at(-1).values.levels.white,0.9);

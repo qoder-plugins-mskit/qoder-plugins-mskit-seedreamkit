@@ -2,7 +2,7 @@
  * 覆盖：组图→多标签页、分层图→单标签页叠加、对话框通信协议、选区工具、图层管理不增删。 */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, readFileSync, rmSync, existsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,7 +45,7 @@ writeFileSync(join(sessionDir, "images.json"), JSON.stringify(registry, null, 2)
 writeFileSync(join(fakeHome, ".mskit", "seedream", "current-session.json"), JSON.stringify({ sessionHash: hash }));
 
 const env = {
-  ...process.env, USERPROFILE: fakeHome, HOME: fakeHome, QODER_SESSION_ID: sessionId,
+  ...process.env, SEEDREAM_DATA_ROOT:fakeHome, USERPROFILE: fakeHome, HOME: fakeHome, QODER_SESSION_ID: sessionId,
   SEEDREAM_PLUGIN_ROOT: "",
   // 生图走假客户端：不触网，验证选区/参考/落盘/分组/替换链路。
   SEEDREAM_BITMAP_MOCK: "1", SEEDREAM_BITMAP_MOCK_COUNT: "3",
@@ -249,7 +249,7 @@ try {
   assert(!names.includes("create_layer") || true, "图层增删走 add_layer / delete_layer 两个显式工具");
 
   // ---- 工具按场景分组 + describe 入口 ----
-  assert(tools.result.tools.length === 51, "工具总数 51（50 个能力 + describe 入口）");
+  assert(tools.result.tools.length === 54, "工具总数 54（含工作台专用工具和 describe 入口）");
   assert(tools.result.tools.every((t) => typeof t._meta?.group === "string"), "每个工具都带场景分组");
   assert(tools.result.tools[0]?.name === "describe_bitmap_tools", "tools/list 按场景排序，入口在最前");
   const groupIds = [...new Set(tools.result.tools.map((t) => t._meta.group))];
@@ -262,9 +262,9 @@ try {
     assert(t?._meta?.ui?.visibility?.includes("model"), `写盘工具对 Agent 可见（提示词里会被调用）: ${n}`);
   }
   const describeAll = await call("describe_bitmap_tools", {});
-  assert(describeAll.total === 51 && describeAll.groups.length === 10, "describe 返回完整目录");
+  assert(describeAll.total === tools.result.tools.length && describeAll.groups.length === 10, "describe 返回完整目录");
   const agentTools=describeAll.groups.flatMap(g=>g.tools).filter(t=>t.visibleToModel).map(t=>t.name);
-  assert(agentTools.length===49 && !agentTools.includes("read_bitmap_chunk"),"Agent 可调用全部编辑工具，像素分块仅供面板");
+  assert(agentTools.length===50 && !agentTools.includes("read_bitmap_chunk") && !agentTools.includes("delete_bitmap_session"),"Agent 可调用全部编辑工具，像素分块仅供面板");
   const agentProbe=spawnSync(process.execPath,[process.env.BITMAP_TEST_ENTRY || join(HERE,"server.mjs")],{
     env,cwd:HERE,encoding:"utf8",timeout:10000,input:[
       {jsonrpc:"2.0",id:1,method:"initialize",params:{capabilities:{extensions:{"io.modelcontextprotocol/ui":{mimeTypes:["text/plain"]}}}}},
@@ -273,7 +273,7 @@ try {
   const plain=agentProbe.stdout.trim().split("\n").map(v=>JSON.parse(v)).find(v=>v.id===2);
   assert(JSON.stringify(plain.result.tools.map(t=>t.name))===JSON.stringify(agentTools),"不支持工作台页面的客户端也能发现全部 Agent 工具");
   const flat = describeAll.groups.flatMap((g) => g.tools.map((t) => t.name));
-  assert(flat.length === 51 && new Set(flat).size === 51, "每个工具只归入一个分组");
+  assert(flat.length === names.length && new Set(flat).size === names.length, "每个工具只归入一个分组");
   assert(JSON.stringify(flat) === JSON.stringify(names), "tools/list 顺序与 describe 目录一致（入口 → 预览 → 生图 → 调整）");
   assert(describeAll.recipes.length >= 5 && describeAll.recipes.every((r) => r.steps.length >= 2), "describe 给出常见任务的调用链");
   const genGroup = describeAll.groups.find((g) => g.id === "generate");
@@ -399,7 +399,22 @@ try {
   // 填充/渐变工具作用于选中图形：切工具保留选中、填充只改元素、渐变写入图形 grad（而非整层元素）
   const appSrc = readFileSync(join(HERE, "app.js"), "utf8");
   assert(appSrc.includes('tool !== "pick" && tool !== "fill" && tool !== "gradient"'), "切到填充/渐变工具时保留图形选中");
-  assert(appSrc.includes("已用前景色填充图形") && appSrc.includes("delete hit.el.grad"), "填充工具把前景色写入选中图形并清掉它的渐变");
+  {
+    const model={w:50,h:40,elements:[]}, layer={}, ctx={
+      vecModelFor:()=>model,vecSelectedTarget:()=>ctx.hit,paint:{fg:"#134679"},
+      rerenderVectorSession(){},drawVecSelection(){},updateVecInfo(){},async commitPaint(){},
+      nextVecId:()=>"e0",vecHitElement:()=>true
+    };
+    runInNewContext(appSrc.slice(appSrc.indexOf("  const fillable="),appSrc.indexOf("  function startStroke()")),ctx);
+    ctx.fillVectorAt(layer,[10,10]);
+    const el=model.elements[0];
+    assert(el.t==="rect" && el.fill===ctx.paint.fg && el.w===50 && el.h===40,"空 SVG 点击纯色填充创建整层底色");
+    for(const t of ["rect","ellipse","polygon","gradient"]){
+      ctx.hit={layer,el:{t,grad:{from:"#fff"},id:"e1"}};
+      ctx.fillVectorAt(layer,[10,10]);
+      assert(ctx.hit.el.fill===ctx.paint.fg&&!ctx.hit.el.grad&&ctx.hit.el.t!=="gradient"&&ctx.hit.el.id==="e1"&&model.elements.length===1,t+" 选中后纯色替换渐变");
+    }
+  }
   assert(appSrc.includes("hit.el.grad = {") && appSrc.includes("delete hit.el.fill"), "渐变工具把渐变写入选中图形（图形级 grad，非整层）");
   assert(appSrc.includes("function gradSvgDefs(id, grad)"), "前端 SVG 序列化支持图形级渐变 defs");
   // 多图形选择 + 布尔 + 变形 + 新形状工具
@@ -412,7 +427,7 @@ try {
   assert(appSrc.includes("function setupCurve(canvas)") && appSrc.includes("function drawCurve()"), "调整层含交互式曲线编辑器");
   assert(appSrc.includes('["black","黑场",0,100,1,0') && appSrc.includes('["white","白场",0,100,1,100') && appSrc.includes('["gamma","中间调",20,300,5,100'), "调整层含色阶（黑场/白场/中间调）控件");
   assert(html.includes("canvas.curve-editor") && html.includes(".curve-wrap"), "曲线画布样式已定义");
-  assert(appSrc.includes("e.evt?.shiftKey") && appSrc.includes("function selectVectorElement(layerIndex, elementId, additive"), "Shift 点选可多选图形");
+  assert(appSrc.includes("e.evt?.shiftKey") && /function selectVectorElement\(layerIndex,\s*elementId,\s*additive/.test(appSrc), "Shift 点选可多选图形");
   assert(appSrc.includes("Konva.Transformer") && appSrc.includes("function drawVecVertices"), "选中图形有缩放/旋转控制点与顶点编辑");
   assert(appSrc.includes("function finishPolygon") && appSrc.includes("addPolygonVertex(local)"), "多边形逐点点击并可按 Enter / 双击闭合");
   assert(html.includes('id="layer-add"') && html.includes('id="layer-dup"') && html.includes('id="layer-del"'), "图层面板有新建 / 复制 / 删除");
@@ -432,7 +447,7 @@ try {
   assert(html.includes('key === "t"'), "支持 T 快捷键进入文字工具");
   assert(html.includes("startIn: \"downloads\"") && html.includes("showOpenFilePicker"), "导入/导出选择器默认从「下载」目录开始");
   assert(html.includes("fromDownloads") && html.includes("import-menu"), "界面提供「从下载目录导入」入口");
-  assert(html.includes("renderTabs(); renderLayers(); renderPanel(); renderCanvasInfo();"), "独立预览切换标签页时同步刷新画布信息");
+  assert(html.includes("applyState({...state,activeDocumentId:id") && html.includes("renderCanvasInfo();"), "独立预览切换标签页时通过统一状态刷新画布信息");
   assert(html.includes("img.naturalWidth") && html.includes("doc.width = W; doc.height = H;"), "旧数据缺少尺寸时按图片真实像素建立当前标签画布");
   assert(html.includes("showSaveFilePicker") && html.includes("import-wrap"), "导出保存也默认「下载」目录");
   assert(html.includes("tab-dirty") && html.includes("Ctrl+S 存成 .svg"), "未保存的标签页用 * 标记（保存后消失）");
@@ -444,7 +459,7 @@ try {
   assert(html.includes("sc.generation") && html.includes("从文档模型加载"), "生图回执不带像素：前端按文档模型重新加载");
   assert(html.includes('data-tool="pick"') && html.includes("function vecPickAt") && html.includes("function vecHitElement"), "对象选择箭头：点画布里的图形直接选中");
   assert(html.includes('setTool("pick")') && html.includes("function moveSelectedElement") && html.includes("function deleteSelectedElement"), "箭头可拖动移动 / Delete 删除元素");
-  assert(html.includes("elementId") && html.includes("editMode: \"element\""), "选中元素后把 elementId 带进提示词与模型上下文");
+  assert(html.includes("elementId") && html.includes('editMode: objects.groupId?"group":"element"'), "选中元素后把 elementId 带进提示词与模型上下文");
   assert(html.includes("update_vector_element") && html.includes("move_vector_element") && html.includes("delete_vector_element"), "提示词里给出元素级工具调用方式");
   assert(html.includes('id="confirm-mask"') && html.includes('id="confirm-warn"') && html.includes("function openConfirm"), "压平这类不可撤回的操作有确认框");
   assert(html.includes("可撤销合并或从历史版本恢复"), "确认框写明压平后果：不可修改、不可撤回");
@@ -506,6 +521,16 @@ try {
   // ---- 对话框选区工具 ----
   const sel = await call("set_bitmap_selection", { documentId: stackDoc.id, region: { type: "rect", x: 10, y: 20, width: 100, height: 80 } });
   assert(sel.selection?.region?.type === "rect" && sel.selection.region.width === 100, "矩形选区保存到状态");
+  const switchTo=documentId=>call("select_bitmap_document",{documentId});
+  const bId=seqDocs[0].id;
+  assert((await switchTo(bId)).selection===null,"A 选区未取消，首次进入 B 没有残留选区");
+  await call("set_bitmap_selection",{documentId:bId,region:{type:"rect",x:1,y:2,width:34,height:56}});
+  const stale=await req("tools/call",{name:"set_bitmap_selection",arguments:{documentId:stackDoc.id,region:null}});
+  assert(stale.error && (await call("get_bitmap_state")).selection?.region.width===34,"迟到的 A 选区清除请求不会改变 B");
+  assert((await switchTo(stackDoc.id)).selection?.region.width===100,"切回 A 保留原选区");
+  assert((await switchTo(bId)).selection?.region.width===34,"切回 B 保留新选区");
+  await call("set_bitmap_selection",{documentId:bId,region:null});
+  assert((await switchTo(stackDoc.id)).selection?.region.width===100,"清除 B 不影响 A");
   const selFree = await call("set_bitmap_selection", { region: { type: "freehand", points: [[1, 2], [3, 4], [5, 6]] } });
   assert(selFree.selection?.region?.points?.length === 3, "手绘选区轮廓点保存");
   const cleared = await call("set_bitmap_selection", { region: null });
@@ -1203,7 +1228,45 @@ try {
   const draftProbe=spawnSync(process.execPath,["--input-type=module","-e",
     `import {readDocumentModel} from ${JSON.stringify(storeUrl)}; console.log(readDocumentModel("${destHash}").layers.some(l=>l.draft&&l.svg));`],{env,encoding:"utf8"});
   assert(draftProbe.stdout.trim()==="true" && layerDraft.addedLayer.draft,"重启后未另存 SVG 的草稿可从独立存储恢复");
-  } console.log(`\n位图工作台 thread 应用测试通过：${passed} 项断言（隔离 HOME，6→多张 PNG；A-Z 标签、画布/裁剪/压平、取图与图层编辑）`);
+  }
+  {
+    const sessionHash="e".repeat(64);
+    const run=(name,args={})=>call(name,{sessionHash,...args});
+    const init=await run("manage_bitmap_project",{action:"create",name:"剪切蒙版",width:16,height:16});
+    const bottom=init.layers[0].index;
+    const shape=(index,width,fill,opacity=1)=>run("add_vector_element",{index,element:{type:"rect",x:0,y:0,width,height:16,fill,opacity}});
+    await shape(bottom,8,"#0000ff",0.5);
+    const top=(await run("add_layer",{mode:"vector"})).addedLayer.index;
+    await shape(top,16,"#ff0000");
+    const pixels=async()=>sharp((await run("get_bitmap_image",{mode:"merged"})).merged.path).ensureAlpha().raw().toBuffer();
+    const invalid=await req("tools/call",{name:"layer_effects",arguments:{sessionHash,index:bottom,action:"clip"}});
+    assert(invalid.error,"不能对最底层创建剪切蒙版");
+    await run("layer_effects",{index:top,action:"clip"});
+    const clipped=await pixels();
+    assert(clipped[0]>250 && Math.abs(clipped[3]-128)<=1 && clipped[63]===0,"剪切蒙版只使用基底透明度，半透明边缘保持透明度");
+    await run("undo_bitmap_edit");
+    assert((await pixels())[63]===255,"撤销剪切蒙版");
+    await run("redo_bitmap_edit");
+    await run("set_layer_offset",{index:bottom,x:8,y:0});
+    const shifted=await pixels();
+    assert(shifted[3]===0 && Math.abs(shifted[63]-128)<=1,"重做后蒙版随基底图层移动");
+    await run("set_layer_visibility",{index:bottom,visible:false});
+    const hidden=await req("tools/call",{name:"get_bitmap_image",arguments:{sessionHash,mode:"merged"}});
+    assert(hidden.error?.message.includes("没有可见图层"),"隐藏基底后剪切层不泄露到其他背景");
+    await run("layer_effects",{index:top,action:"unclip"});
+    assert((await pixels())[3]===255,"释放剪切蒙版恢复上层内容");
+    await call("select_bitmap_session",{sessionHash});
+    const target=(await call("list_bitmap_sessions")).sessions.find(i=>i.hash===sessionHash);
+    const del=args=>req("tools/call",{name:"delete_bitmap_session",arguments:{sessionHash,stamp:target.stamp,confirm:true,...args}});
+    assert((await del({confirm:false})).error && (await del({stamp:"stale"})).error && existsSync(target.directory),"未确认和目录已变化均不删除");
+    assert((await del({sessionHash:"../seedream"})).error,"拒绝目录穿越");
+    const link="f".repeat(64);
+    symlinkSync(target.directory,join(base,link),"junction");
+    assert((await del({sessionHash:link})).error && existsSync(target.directory),"会话目录拒绝符号链接或联接点");
+    const deleted=await del({});
+    assert(deleted.result.structuredContent.sessionHash!==sessionHash && !existsSync(target.directory) && existsSync(sessionDir),"删除当前会话后刷新，不影响其他会话");
+  }
+ console.log(`\n位图工作台 thread 应用测试通过：${passed} 项断言（隔离 HOME，6→多张 PNG；A-Z 标签、画布/裁剪/压平、取图与图层编辑）`);
 } catch (exc) {
   console.error("测试异常:", exc);
   console.error("stderr:", stderr);

@@ -5,6 +5,12 @@ Seedream 图像生成插件，**纯 Node.js 实现**（v5.0 起已移除全部 P
 1. **生成服务器**（`node-server/`）—— MCP 工具：文生图、图生图、多图融合、组图生成、图层拆分、图片浏览、模型能力查询、对话内嵌配置面板。
 2. **位图工作台**（`thread-app/`）—— Qoder `thread` 类型 MCP App：Konva.js 画布，组图多标签浏览、多 PNG 分层叠加、图层管理、选区工具、页面内对话框。
 
+## 会话删除、剪切蒙版与 SVG 填色
+
+- 在「会话项目」中点击「删除」，核对目录后选择「永久删除」。这会删除 `~/.mskit/seedream/<sessionHash>/` 下的所有内容，无法撤销。独立项目文件夹与共享项目库不受影响。继续在同一会话生成图片时，服务可能重新创建目录。
+- 在图层管理底部选「剪切蒙版」，当前层只在下方基底层有像素的地方显示。可连续剪切多层，隐藏基底会同时隐藏剪切内容。再次点击可释放，支持撤销和重做。
+- 在 SVG 层按 K，点击矩形、椭圆或多边形即可用前景色替换填充。已选中图形时优先填该对象。未选中时点击空白处会在底部添加铺满图层的可编辑矩形。
+
 ## 橡皮擦（5.10.9）
 
 按 `E` 或点击画笔下方的橡皮擦，拖动擦除笔迹。按 `[` 和 `]` 调整大小，按 `B` 切回画笔。位图选区有效时，擦除只影响选区内的像素。
@@ -18,7 +24,7 @@ Seedream 图像生成插件，**纯 Node.js 实现**（v5.0 起已移除全部 P
 - 按 `A` 在位图图层拖出像素选区，按 `B` 在选区内绘画。按 `Esc` 或 `Ctrl / ⌘ + D` 取消选择后可继续在整层绘画。
 - 在 SVG 图层用 `A` 点选、框选或按住 Shift 多选。矩形、多边形和手绘选区也会选择相交的 SVG 元素。黄色高亮只显示在工作台。
 - 同一 SVG 图层多选后按 `Ctrl / ⌘ + G` 打组，拖动组内元素移动整组，拖动四角等比缩放，拖顶部手柄旋转。按 `Ctrl / ⌘ + Shift + G` 取消编组。保存 SVG 时保留分组。
-- 在图层面板的“混合模式”选择叠加方式。内容图层先应用自身的调色参数，再按所选模式与下方图层合成。底部三个图标依次为新建、复制和删除。
+- 在图层面板的“混合模式”选择叠加方式。内容图层先应用自身的调色参数，再按所选模式与下方图层合成。底部工具栏可创建或释放剪切蒙版，也可新建、复制和删除图层。
 
 ## 调色和选择（5.10.7）
 
@@ -71,7 +77,9 @@ Agent 调用 bitmap_workspace，传 {"action":"current"} 获取 workingDirectory
 
 ## 安装与启动
 
-通用 ZIP 已构建完成，包含 Windows、macOS 和 Linux（glibc / musl）各自的 x64 与 ARM64 图片处理库。解压到 Qoder 插件目录后重新加载即可，无需安装 npm 依赖。请保留整个插件目录，包括隐藏文件和 `node-server/node_modules`。
+从 Qoder 市场安装 SeedreamKit，或在本地导入 `mskit-seedream-<版本>-qoder-market.zip`。重新加载插件后输入「打开 SeedreamKit 工作台」。本地编辑无需 API Key。使用火山方舟生图前，请先在配置面板填写自己的 API Key、请求地址与模型 ID。
+
+市场包在 ZIP 顶层提供 `.qoder-plugin/plugin.json` 和 `.mcp.json`。两个服务通过 Qoder 内置 Node.js 启动。会话启动提示钩子使用系统路径中的 `node`。包内自带 Sharp 和 libvips，覆盖 Windows、macOS 和 Linux（glibc / musl）各自的 x64 与 ARM64。无需执行 npm 安装或首次联网下载运行库。请保留隐藏文件和 `node-server/node_modules`。
 
 ## 从源码构建
 
@@ -97,7 +105,7 @@ npm test             # 可选：483 项断言
 
 构建完成后，宿主按 `.mcp.json` 自动启动两个 server（stdio）。
 
-在仓库根目录执行 `node scripts/package.mjs` 可生成 Qoder 通用包 `releases/mskit-seedream-<version>-universal.zip`，内含跨平台运行依赖和独立预览文件。解压后的安装步骤见 `QODER-TEST.md`。会话启动钩子 `hooks/scripts/session_start.mjs` 由宿主在 SessionStart 时调用。
+在仓库根目录执行 `node scripts/package.mjs --market` 生成 `release/mskit-seedream-<version>-qoder-market.zip`。打包脚本按锁文件下载并校验八种平台的原生依赖。开发归档用 `node scripts/package.mjs` 生成，额外包含源码、测试和独立预览页，带外层目录，仅用于本地解压。
 
 ## 配置
 
@@ -125,7 +133,7 @@ npm test             # 可选：483 项断言
 - **分层图**（layer-stack）：一个标签页内多 PNG 按 `group_index` 顺序像素级叠加。
 - **图层 = 一个文件**：位图 `.png` 或矢量 `.svg`；可新建 / 复制 / 删除（删除只归档，不重排 index）。
 - **新建图层是矢量（SVG）**：几何存成元素、只活在内存里，标签页显示 `*`，`Ctrl+S`（`save_bitmap_documents`）才落成 `.svg`；模型生成 / 导入 / 替换回来的都是位图 PNG。
-- 落笔工具：画笔 B / 图形 U / 填充 K / 渐变 G / 文字 T。位图层写像素（`write_layer_pixels`），矢量层写 SVG 元素（`write_layer_svg`）；同图层内支持布尔运算（矢量层只支持合并），填充 / 裁剪这类像素操作先 `rasterize_layer` 转位图。
+- 落笔工具：画笔 B / 图形 U / 填充 K / 渐变 G / 文字 T。位图层写像素（`write_layer_pixels`），矢量层写 SVG 元素（`write_layer_svg`）；同图层内支持布尔运算（矢量层只支持合并），容差填充 / 裁剪这类像素操作先 `rasterize_layer` 转位图。
 - **矢量层当参考图时自动栅格化**：`get_bitmap_image` 先把 `.svg` 转成 PNG 再交给模型。
 - **矢量元素级编辑**：矢量层里每个图形有稳定 `elementId`（`e0`/`e1`…）。Agent 用 `list_vector_elements` 看元素、再用 `update_vector_element` / `move_vector_element` / `add_vector_element` / `delete_vector_element` **只改那一个图形**，不必整层重写；界面上按 `A` 切到对象选择箭头，点哪个图形就选中哪个，拖动移动、方向键微移、`Del` 删除，选中后提要求会带 `elementId` 进提示词。
 - **文字工具 + 字体库**：字号 / 字重 / 斜体 / 下划线 / 删除线 / 对齐 / 字距 / 行高 / 描边 / 阴影 / 不透明度 / 旋转；字体含 5 个跨平台系统字体与 9 个 SIL OFL 开源字体（思源黑体、思源宋体、霞鹜文楷、站酷快乐体、站酷小薇、马善政毛笔楷书、Inter、JetBrains Mono、Bebas Neue）。

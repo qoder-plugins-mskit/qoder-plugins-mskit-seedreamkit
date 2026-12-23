@@ -6,7 +6,7 @@
     "name": "MS&Kit",
     "url": "https://github.com/claude-plugins-mskit/claude-plugins-mskit-seedream"
   },
-  "version": "5.10.13",
+  "version": "5.10.20",
   "icon": "./assets/icon.jpg",
   "repository": "https://github.com/claude-plugins-mskit/claude-plugins-mskit-seedream",
   "license": "MIT",

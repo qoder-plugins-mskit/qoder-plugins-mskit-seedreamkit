@@ -29,7 +29,7 @@
 | 新建的图层重启后没了 | 矢量层默认是内存草稿（`draft: true`），没保存就不落盘 | 预期行为。`save_bitmap_documents` 或界面 `Ctrl+S` |
 | 标签页一直有 `*` | 该页还有 `draft` 图层；保存后又改过内容会再出现 | `get_bitmap_state` 看哪层 `draft:true`，再 `save_bitmap_documents` |
 | 矢量层写 `write_layer_pixels` 报错 | 格式不匹配：矢量层只收 SVG | 用 `write_layer_svg`；或先 `rasterize_layer` 转位图 |
-| 矢量层点填充 / 裁剪被拒 | 这些是纯像素操作 | 先 `rasterize_layer`（原 `.svg` 保留），再操作 |
+| 矢量层按像素容差填充 / 裁剪被拒 | 这些是纯像素操作 | 先 `rasterize_layer`（原 `.svg` 保留），再操作 |
 | 保存报「SVG 无法解析」 | 提交的 SVG 不合法（属性没闭合 / 非法字符） | 修 `write_layer_svg` 的入参；坏内容不会写入磁盘 |
 | 合并报「只有 N 个图层，没有可合并的内容」 | 只剩 1 层，压平没意义 | 单层要转位图用 `rasterize_layer`；要多层就先 `add_layer` |
 | 合并后图层/撤销都没了 | 压平是破坏性的：原图层归档、草稿丢弃、历史清空 | 这是设计如此；会话目录里的旧 PNG / SVG 仍在，可用 `add_layer{source:"duplicate"}` 或重新导入找回 |

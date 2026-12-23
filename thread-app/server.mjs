@@ -20,7 +20,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
-  bitmapChunk, hashSession, resolveSessionHash, setWorkbenchSessionHash, listSessions, readSessionState,
+  bitmapChunk, hashSession, resolveSessionHash, setWorkbenchSessionHash, listSessions, deleteSession, readSessionState,
   getView, mutateView, seedreamRoot, readDocumentModel,
   importImages,
   cropCanvasLayers, mergeLayersToSingle, resizeCanvas,
@@ -166,6 +166,14 @@ export const TOOLS = [
     inputSchema: emptySchema,
     annotations: { readOnlyHint: true },
     _meta: both,
+  },
+  {
+    name: "delete_bitmap_session",
+    title: "删除会话项目",
+    description: "工作台确认后永久删除指定的本地会话目录。仅限会话模式。",
+    inputSchema: {type:"object",properties:{sessionHash:{type:"string",pattern:"^[0-9a-fA-F]{64}$"},stamp:{type:"string"},confirm:{const:true,type:"boolean"}},required:["sessionHash","stamp","confirm"],additionalProperties:false},
+    annotations: {destructiveHint:true,readOnlyHint:false,openWorldHint:false},
+    _meta: uiApp,
   },
   {
     name: "set_layer_visibility",
@@ -368,8 +376,8 @@ export const TOOLS = [
   },
   {
     name:"layer_effects",title:"蒙版、图层调整、调整图层与智能对象",
-    description:"在当前标签页指定层上添加或编辑非破坏效果。mask 或 maskScope 传 below:true 可同时遮盖下方图层。mask 传 useSelection:true 直接使用当前标签页选区，自动换算坐标，与 points 互斥。mask 指定 color 为 black 或 white，选区内分别隐藏或显示，省略 points 时覆盖整层。points 为图层本地坐标。paintMask 用 size、points 和 mode（hide/reveal）涂抹，所有蒙版操作传 id 时针对对应调整层，不传则针对原图层。adjust 仅附属到指定内容图层，传 id 更新。addAdjustmentLayer 在 index 上方插入独立调整图层，对下方合成结果调色，setAdjustmentLayer 通过独立图层 index 修改参数。每层 values 只允许 brightness、contrast、saturation、hue、levels、curves 中一项。多种调整须叠加多层。smart 保留原始素材，restoreOriginal 恢复原件。",
-    inputSchema:{type:"object",properties:{sessionHash:{type:"string"},index:{type:"integer"},action:{type:"string",enum:["mask","maskScope","paintMask","invertMask","toggleMask","removeMask","addAdjustmentLayer","setAdjustmentLayer","adjust","toggleAdjustment","removeAdjustment","smart","restoreOriginal","detach"]},useSelection:{type:"boolean"},below:{type:"boolean"},color:{type:"string",enum:["black","white"]},size:{type:"number",minimum:1,maximum:600,description:"圆笔直径（图层像素）"},mode:{type:"string",enum:["hide","reveal"],description:"hide 黑笔隐藏，reveal 白笔恢复"},points:{type:"array",items:{type:"array",items:{type:"number"}}},values:{type:"object",description:"brightness、contrast、saturation 各为 -1 到 1，例如亮度 +20% 传 0.2；levels:{black,white,gamma} 色阶；curves:[[x,y],…] 曲线（0~1，至少两点）"},id:{type:"string",description:"附属的图层调整 ID，取自 layers[].effects.adjustments[].id，独立调整图层只传 index"}},required:["index","action"],additionalProperties:false},
+    description:"在当前标签页指定层上添加或编辑非破坏效果。clip 将当前内容图层剪切到下方基底层的不透明区域，unclip 释放剪切蒙版。mask 或 maskScope 传 below:true 可同时遮盖下方图层。mask 传 useSelection:true 直接使用当前标签页选区，自动换算坐标，与 points 互斥。mask 指定 color 为 black 或 white，选区内分别隐藏或显示，省略 points 时覆盖整层。points 为图层本地坐标。paintMask 用 size、points 和 mode（hide/reveal）涂抹，所有蒙版操作传 id 时针对对应调整层，不传则针对原图层。adjust 仅附属到指定内容图层，传 id 更新。addAdjustmentLayer 在 index 上方插入独立调整图层，对下方合成结果调色，setAdjustmentLayer 通过独立图层 index 修改参数。每层 values 只允许 brightness、contrast、saturation、hue、levels、curves 中一项。多种调整须叠加多层。smart 保留原始素材，restoreOriginal 恢复原件。",
+    inputSchema:{type:"object",properties:{sessionHash:{type:"string"},index:{type:"integer"},action:{type:"string",enum:["clip","unclip","mask","maskScope","paintMask","invertMask","toggleMask","removeMask","addAdjustmentLayer","setAdjustmentLayer","adjust","toggleAdjustment","removeAdjustment","smart","restoreOriginal","detach"]},useSelection:{type:"boolean"},below:{type:"boolean"},color:{type:"string",enum:["black","white"]},size:{type:"number",minimum:1,maximum:600,description:"圆笔直径（图层像素）"},mode:{type:"string",enum:["hide","reveal"],description:"hide 黑笔隐藏，reveal 白笔恢复"},points:{type:"array",items:{type:"array",items:{type:"number"}}},values:{type:"object",description:"brightness、contrast、saturation 各为 -1 到 1，例如亮度 +20% 传 0.2；levels:{black,white,gamma} 色阶；curves:[[x,y],…] 曲线（0~1，至少两点）"},id:{type:"string",description:"附属的图层调整 ID，取自 layers[].effects.adjustments[].id，独立调整图层只传 index"}},required:["index","action"],additionalProperties:false},
     _meta:both,
   },
   {
@@ -828,7 +836,7 @@ export const TOOLS = [
   {
     name: "rasterize_layer",
     title: "矢量图层转位图（SVG → PNG）",
-    description: "把一个矢量（SVG）图层按自身尺寸栅格化成 PNG，之后就能用填充、图层内布尔运算、裁剪这些只对像素生效的操作。原 .svg 文件保留在会话目录（不删），图层从此变成位图（再落笔走 write_layer_pixels）。",
+    description: "把一个矢量（SVG）图层按自身尺寸栅格化成 PNG，之后就能用像素容差填充、图层内布尔运算、裁剪这些只对像素生效的操作。原 .svg 文件保留在会话目录（不删），图层从此变成位图（再落笔走 write_layer_pixels）。",
     inputSchema: {
       type: "object",
       properties: {
@@ -898,7 +906,7 @@ const TOOL_GROUPS = [
     title: "打开 / 保存 / 切换",
     goal: "把工作台 / 会话 / 标签页定位到正确的上下文，并把内存草稿落到磁盘",
     when: "用户提到「B 图」「另一张」「上一个会话」，或说「保存 / Ctrl+S」",
-    tools: ["open_bitmap_workbench","bitmap_workspace","pick_bitmap_folder","pick_export_path", "get_bitmap_state", "list_bitmap_sessions", "select_bitmap_session", "select_bitmap_document", "manage_bitmap_project", "import_project_chunk", "close_bitmap_document", "save_bitmap_documents", "save_export_image"],
+    tools: ["open_bitmap_workbench","bitmap_workspace","pick_bitmap_folder","pick_export_path", "get_bitmap_state", "list_bitmap_sessions", "delete_bitmap_session", "select_bitmap_session", "select_bitmap_document", "manage_bitmap_project", "import_project_chunk", "close_bitmap_document", "save_bitmap_documents", "save_export_image"],
   },
   {
     id: "preview",
@@ -960,6 +968,7 @@ const TOOL_GROUPS = [
 
 // 哪些工具会真的改图片文件：always 一定写盘，conditional 视参数，其余只改视图状态。
 const TOOL_WRITES = {
+  delete_bitmap_session:"always",
   generate_bitmap: "always",
   register_generated_images: "always",
   replace_layer_image: "always",
@@ -1104,7 +1113,7 @@ const RECIPES = [
     when: "用户说「加一层画点东西 / 加字」，或关心文件格式与保存",
     steps: [
       "add_layer {mode:\"vector\"} —— 新层是 SVG 图层（内存草稿，标签页出现 *）",
-      "界面落笔：画笔 / 图形 / 渐变 / 文字都写成 SVG 元素；填充是纯像素操作，矢量层不支持",
+      "界面落笔：画笔 / 图形 / 渐变 / 文字都写成 SVG 元素。纯色填充直接改图形，空白处添加底色矩形",
       "save_bitmap_documents —— 落成 <name>.svg，* 消失",
       "rasterize_layer —— 需要填充 / 裁剪 / 布尔运算时，再把它转成 PNG",
     ],
@@ -1392,6 +1401,14 @@ function invokeTool(name,args){
         return okResult(w?"工作目录 "+w.directory:"已打开旧会话",{...state,...folderInfo(w),created:!!w?.created,revision:revisionFor(hash)});
       }
       if(w&&name==="select_bitmap_session")throw Error("请先切换到旧会话模式");
+      if(name==="delete_bitmap_session"){
+        if(w || args.confirm!==true)throw Error("请在会话项目列表中确认删除");
+        deleteSession(args.sessionHash,args.stamp);
+        forgetFolderBindings(args.sessionHash);
+        bumpRevision(args.sessionHash);
+        if(upload?.hash===args.sessionHash)upload=null;
+        return okResult("已删除会话目录",{...stateFor(),...folderInfo(w)});
+      }
       const r=await runBoundTool(name,args);
       if(w && (editLabels[name] || ["select_bitmap_document","set_bitmap_view","manage_bitmap_project","undo_bitmap_edit","redo_bitmap_edit","close_bitmap_document","import_bitmap_images","generate_bitmap","register_generated_images","save_bitmap_documents"].includes(name) || (name==="project_versions"&&args.action!=="list"&&args.action!=="history") || (name==="import_project_chunk"&&args.last))){saveFolderView(w);loadedRevision=w.meta.revision;}
       if(r?.structuredContent){
@@ -2025,7 +2042,7 @@ function initializeResult(params) {
       extensions: { "io.modelcontextprotocol/ui": { mimeTypes: [MIME] } },
     },
     serverInfo: SERVER_INFO,
-    instructions: "火山方舟不可用时，除非用户限定服务商，Agent 应自行选择并调用当前会话已授权、能完成任务的原生或其他 MCP 生图工具。仅在没有可用工具时提示「当前会话没有可用的生图工具，暂时无法生图。」不要自动弹配置面板。内容审核拒绝不得换工具重试。工作台外部生图结果只用 register_generated_images 回写一次。项目库和历史由 project_versions 管理，非破坏编辑用 layer_effects。会话下每个标签页都是独立子项目，含一张图或多层图。先 list_bitmap_pages 核对当前项目，按 documentId 定位，不跨项目混用图层。用 manage_bitmap_project 新建、改名、排序。这是 SeedreamKit 位图工作台。工具按场景分 10 组（入口 / 打开·保存·切换 / 预览与取图 / 生图与回写 / 图层调整 / 图层结构 / 落笔 / 画布操作 / 撤销重做）。不确定该用哪个工具时，先调 describe_bitmap_tools 看场景索引与调用链。动手前先 list_bitmap_pages 看清标签页与图层（层上带 format:svg 的是矢量层、带 draft:true 的是还没落盘的内存草稿），取图用 get_bitmap_image（矢量层会自动栅格化成 PNG 再给你）。图层分两种格式：新建图层默认是 SVG 矢量层（add_layer 传 mode:vector），内容先进内存、标签页显示 *，save_bitmap_documents（Ctrl+S）才落成 .svg；模型生成结果为位图。矢量层可以精确到单个图形：先 list_vector_elements({index}) 拿 elementId 与 bbox，再用 update_vector_element（改填充/描边/几何）/ move_vector_element（dx,dy 平移）/ delete_vector_element 只改那一个元素，同层其他图形不受影响——不要为了改一个矩形去 write_layer_svg 整层重写；界面上按 A 切到对象选择箭头，点画布里的图形即可选中，拖动微移、Delete 删除，选中后提要求会自动把图层与 elementId 带给 Agent。同一层内的落笔：位图走 write_layer_pixels，矢量走 write_layer_svg；填充、裁剪、同步缩放这类纯像素操作要求位图，先 rasterize_layer 转换。真正改写磁盘的只有 generate_bitmap / replace_layer_image / import_bitmap_images / merge_layers_to_single / crop_canvas / resize_canvas(syncLayers) / write_layer_pixels / save_bitmap_documents / rasterize_layer，其余是可撤销的视图状态或内存草稿（落笔可用 undo_layer_paint 回退）。模型返回的图片一律先落盘、再写 images.json 建文档模型、最后才加载到界面（generate_bitmap 回执只含结构与字节数，不含像素；要看图调 get_bitmap_image，要看界面调 get_bitmap_state）。绘画与排版在界面里完成：文字工具（T）支持字体库、字号、字重、斜体、下划线、删除线、对齐、字距、行高、描边、阴影、不透明度、旋转。"
+    instructions: "火山方舟不可用时，除非用户限定服务商，Agent 应自行选择并调用当前会话已授权、能完成任务的原生或其他 MCP 生图工具。仅在没有可用工具时提示「当前会话没有可用的生图工具，暂时无法生图。」不要自动弹配置面板。内容审核拒绝不得换工具重试。工作台外部生图结果只用 register_generated_images 回写一次。项目库和历史由 project_versions 管理，非破坏编辑用 layer_effects。会话下每个标签页都是独立子项目，含一张图或多层图。先 list_bitmap_pages 核对当前项目，按 documentId 定位，不跨项目混用图层。用 manage_bitmap_project 新建、改名、排序。这是 SeedreamKit 位图工作台。工具按场景分 10 组（入口 / 打开·保存·切换 / 预览与取图 / 生图与回写 / 图层调整 / 图层结构 / 落笔 / 画布操作 / 撤销重做）。不确定该用哪个工具时，先调 describe_bitmap_tools 看场景索引与调用链。动手前先 list_bitmap_pages 看清标签页与图层（层上带 format:svg 的是矢量层、带 draft:true 的是还没落盘的内存草稿），取图用 get_bitmap_image（矢量层会自动栅格化成 PNG 再给你）。图层分两种格式：新建图层默认是 SVG 矢量层（add_layer 传 mode:vector），内容先进内存、标签页显示 *，save_bitmap_documents（Ctrl+S）才落成 .svg；模型生成结果为位图。矢量层可以精确到单个图形：先 list_vector_elements({index}) 拿 elementId 与 bbox，再用 update_vector_element（改填充/描边/几何）/ move_vector_element（dx,dy 平移）/ delete_vector_element 只改那一个元素，同层其他图形不受影响——不要为了改一个矩形去 write_layer_svg 整层重写；界面上按 A 切到对象选择箭头，点画布里的图形即可选中，拖动微移、Delete 删除，选中后提要求会自动把图层与 elementId 带给 Agent。同一层内的落笔：位图走 write_layer_pixels，矢量走 write_layer_svg；SVG 纯色填充可直接修改图形或添加底色矩形。像素区域填充、裁剪、同步缩放要求位图，先 rasterize_layer 转换。真正改写磁盘的只有 generate_bitmap / replace_layer_image / import_bitmap_images / merge_layers_to_single / crop_canvas / resize_canvas(syncLayers) / write_layer_pixels / save_bitmap_documents / rasterize_layer，其余是可撤销的视图状态或内存草稿（落笔可用 undo_layer_paint 回退）。模型返回的图片一律先落盘、再写 images.json 建文档模型、最后才加载到界面（generate_bitmap 回执只含结构与字节数，不含像素；要看图调 get_bitmap_image，要看界面调 get_bitmap_state）。绘画与排版在界面里完成：文字工具（T）支持字体库、字号、字重、斜体、下划线、删除线、对齐、字距、行高、描边、阴影、不透明度、旋转。"
   };
 }
 
